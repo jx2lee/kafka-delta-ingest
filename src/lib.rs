@@ -461,7 +461,7 @@ pub async fn start_ingest(
                 }
             }
             Err(_) => {
-                log::error!("Latency timer expired.");
+                log::debug!("Latency timer expired.");
                 // Set the latency timer expired flag to indicate that
                 // that the latency timer should be reset after flush checks.
                 latency_timer_expired = true;
@@ -1142,8 +1142,8 @@ impl IngestProcessor {
         debug!("Value buffers has {} items", self.value_buffers.len());
 
         let should = self.value_buffers.len() > 0
-            && (self.value_buffers.len() == self.opts.max_messages_per_batch)
-            || (elapsed_millis >= (self.opts.allowed_latency * 1000) as u128);
+            && (self.value_buffers.len() == self.opts.max_messages_per_batch
+                || elapsed_millis >= (self.opts.allowed_latency * 1000) as u128);
 
         debug!(
             "Should complete record batch - latency test: {} >= {}",
@@ -1227,6 +1227,18 @@ impl IngestProcessor {
                     )
             })
     }
+}
+
+/// Returns true when the buffer holds values and is either full or past the allowed latency.
+fn record_batch_due(
+    buffered: usize,
+    max_messages_per_batch: usize,
+    elasped_millis: u128,
+    allowed_latency_secs: u64,
+) -> bool {
+    buffered > 0
+        && (buffered == max_messages_per_batch
+                || elasped_millis >= (allowed_latency_secs * 1000) as u128)
 }
 
 /// Enum that represents a signal of an asynchronously received rebalance event that must be handled in the run loop.
@@ -1428,4 +1440,21 @@ where
                 .map(|(_, latest_offset)| (partition, latest_offset as DataTypeOffset))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_buffer_never_completes_a_record_batch() {
+        assert!(!record_batch_due(0, 5000, 300_000, 300));
+    }
+
+    #[test]
+    fn record_batch_completes_when_full_or_latency_reached() {
+        assert!(record_batch_due(1, 5000, 300_000, 300));
+        assert!(record_batch_due(5000, 5000, 0, 300));
+        assert!(!record_batch_due(1, 5000, 299_999, 300));
+    }
 }
